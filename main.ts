@@ -1,10 +1,9 @@
 /**
- * Verome API - Entry Point
+ * Verome API - Cloudflare Workers Entry Point
  * Music API for YouTube Music, Lyrics & Streaming
  *
- * Run: deno task start
- * Dev: deno task dev
- * Deploy: deno task deploy
+ * Local development: npx wrangler dev
+ * Preview deployment: npx wrangler deploy --name verome-api-test
  */
 
 import { YTMusic } from "./src/services/ytmusic.ts";
@@ -20,79 +19,70 @@ import { handleStream, handleProxy, handleMusicFind } from "./src/routes/stream.
 import { handleInfoRoutes } from "./src/routes/info.ts";
 import { handleFeedRoutes } from "./src/routes/feed.ts";
 
-// ─── Service Instances ──────────────────────────────────────
+type WorkerEnv = {
+  ASSETS: {
+    fetch(request: Request): Promise<Response>;
+  };
+};
 
+// Service instances are lightweight and reused within a Worker isolate.
 const ytmusic = new YTMusic();
 const youtubeSearch = new YouTubeSearch();
 
-// ─── Request Handler ────────────────────────────────────────
-
-async function handler(req: Request): Promise<Response> {
+async function handler(req: Request, env: WorkerEnv): Promise<Response> {
   const url = new URL(req.url);
   const { pathname, searchParams } = url;
 
-  // CORS preflight
   if (req.method === "OPTIONS") {
     return new Response(null, { headers: corsHeaders });
   }
 
   try {
-    // Root - UI
     if (pathname === "/") {
-      return new Response(uiHtml, { headers: { "Content-Type": "text/html", ...corsHeaders } });
+      return new Response(uiHtml, {
+        headers: { "Content-Type": "text/html; charset=utf-8", ...corsHeaders },
+      });
     }
 
-    // Logo
     if (pathname === "/assets/logo.png" || pathname === "/assets/Logo.png") {
-      try {
-        const logoPath = new URL("./assets/Logo.png", import.meta.url).pathname.replace(/^\/([A-Z]:)/, "$1");
-        const logo = await Deno.readFile(logoPath);
-        return new Response(logo, { headers: { "Content-Type": "image/png", ...corsHeaders } });
-      } catch {
-        return new Response("Logo not found", { status: 404 });
-      }
+      const assetUrl = new URL("/Logo.png", url.origin);
+      const asset = await env.ASSETS.fetch(new Request(assetUrl));
+      if (!asset.ok) return new Response("Logo not found", { status: 404, headers: corsHeaders });
+      return new Response(asset.body, {
+        headers: { "Content-Type": "image/png", ...corsHeaders },
+      });
     }
 
     if (pathname === "/favicon.ico") return new Response(null, { status: 204 });
-    if (pathname === "/health") return json({ status: "ok", version: "2.0.0" });
+    if (pathname === "/health") return json({ status: "ok", version: "2.0.0", runtime: "cloudflare-workers" });
 
-    // ─── Search ─────────────────────────────────────────────
     if (pathname === "/api/search") return await handleSearch(req, searchParams, ytmusic, youtubeSearch);
     if (pathname === "/api/search/suggestions") return await handleSearchSuggestions(searchParams, ytmusic, youtubeSearch);
     if (pathname === "/api/yt_search") return await handleYTSearch(searchParams, youtubeSearch);
 
-    // ─── Content (entities) ─────────────────────────────────
     const contentResponse = await handleContentRoutes(pathname, searchParams, ytmusic);
     if (contentResponse) return contentResponse;
 
-    // ─── Discovery ──────────────────────────────────────────
     const discoverResponse = await handleDiscoverRoutes(pathname, searchParams, ytmusic, youtubeSearch);
     if (discoverResponse) return discoverResponse;
 
-    // ─── Streaming ──────────────────────────────────────────
     if (pathname === "/api/music/find") return await handleMusicFind(searchParams, ytmusic);
     if (pathname === "/api/stream") return await handleStream(searchParams);
     if (pathname === "/api/proxy") return await handleProxy(searchParams, req);
 
-    // ─── Info (lyrics, artist/track info) ───────────────────
     const infoResponse = await handleInfoRoutes(pathname, searchParams);
     if (infoResponse) return infoResponse;
 
-    // ─── Feed ───────────────────────────────────────────────
     const feedResponse = await handleFeedRoutes(pathname, searchParams);
     if (feedResponse) return feedResponse;
 
-    // ─── 404 ────────────────────────────────────────────────
     return json({ error: "Route not found", path: pathname }, 404);
-
   } catch (err) {
     console.error("Error:", err);
     return json({ error: "Internal server error", message: String(err) }, 500);
   }
 }
 
-// ─── Start Server ───────────────────────────────────────────
-
-const PORT = parseInt(Deno.env.get("PORT") || "8000");
-console.log(`Verome API v2.0.0 running on http://localhost:${PORT}`);
-Deno.serve({ port: PORT }, handler);
+export default {
+  fetch: handler,
+};

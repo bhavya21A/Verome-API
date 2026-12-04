@@ -59,7 +59,14 @@ function belongsToArtist(track: any, artistBrowseId: string, artistName: string,
   return normalizeArtistName(albumArtist) === normalizeArtistName(artistName);
 }
 
-async function getDiscographyTracks(collections: any[], artistBrowseId: string, artistName: string, ytmusic: YTMusic) {
+async function getDiscographyTracks(
+  collections: any[],
+  artistBrowseId: string,
+  artistName: string,
+  ytmusic: YTMusic,
+  releaseOffset = 0,
+  releaseLimit = 8,
+) {
   const uniqueCollections = Array.from(
     new Map(
       collections
@@ -68,12 +75,19 @@ async function getDiscographyTracks(collections: any[], artistBrowseId: string, 
     ).values(),
   );
 
+  // Cloudflare Workers Free allows at most 50 subrequests per invocation.
+  // Keep each request deliberately small; Auraan can request subsequent pages.
+  const selectedCollections = uniqueCollections.slice(
+    releaseOffset,
+    releaseOffset + releaseLimit,
+  );
+
   const tracks: any[] = [];
   const failedReleases: string[] = [];
   const batchSize = 4;
 
-  for (let index = 0; index < uniqueCollections.length; index += batchSize) {
-    const batch = uniqueCollections.slice(index, index + batchSize);
+  for (let index = 0; index < selectedCollections.length; index += batchSize) {
+    const batch = selectedCollections.slice(index, index + batchSize);
     const albums = await Promise.all(batch.map(async (collection) => {
       try {
         return await ytmusic.getAlbum(collection.browseId);
@@ -100,10 +114,22 @@ async function getDiscographyTracks(collections: any[], artistBrowseId: string, 
     }
   }
 
-  return { tracks, failedReleases, releaseCount: uniqueCollections.length };
+  return {
+    tracks,
+    failedReleases,
+    releaseCount: uniqueCollections.length,
+    releaseOffset,
+    releaseLimit,
+    hasMore: releaseOffset + selectedCollections.length < uniqueCollections.length,
+  };
 }
 
-export async function getArtistComplete(browseId: string, ytmusic: YTMusic) {
+export async function getArtistComplete(
+  browseId: string,
+  ytmusic: YTMusic,
+  releaseOffset = 0,
+  releaseLimit = 8,
+) {
   const artist = await ytmusic.getArtist(browseId);
   if (!artist?.name) return { success: false, error: "Artist not found" };
 
@@ -123,9 +149,10 @@ export async function getArtistComplete(browseId: string, ytmusic: YTMusic) {
     browseId,
     artist.name,
     ytmusic,
+    releaseOffset,
+    releaseLimit,
   );
 
-  // Top Songs are first; album and single tracks are appended in release order.
   const seen = new Set<string>();
   const allSongs = [...topSongs, ...discography.tracks].filter((song: any) => {
     if (!song?.videoId || seen.has(song.videoId)) return false;
@@ -137,9 +164,13 @@ export async function getArtistComplete(browseId: string, ytmusic: YTMusic) {
     success: true,
     artist: { browseId: artist.browseId, name: artist.name, description: artist.description, thumbnail: artist.thumbnail, subscribers: artist.subscribers },
     topSongs,
+    discographySongs: discography.tracks,
     allSongs,
     discographyStatus: {
       releaseCount: discography.releaseCount,
+      releaseOffset: discography.releaseOffset,
+      releaseLimit: discography.releaseLimit,
+      hasMore: discography.hasMore,
       failedReleaseCount: discography.failedReleases.length,
     },
     albums: albums.map((album: any) => ({ browseId: album.browseId, title: album.title, year: album.subtitle?.match(/\\d{4}/)?.[0] || null, thumbnail: album.thumbnails?.[0]?.url })),

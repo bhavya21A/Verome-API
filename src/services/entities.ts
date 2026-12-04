@@ -41,16 +41,109 @@ export async function getAlbumComplete(browseId: string, ytmusic: YTMusic) {
   };
 }
 
+const normalizeArtistName = (value: unknown) =>
+  String(value || "").normalize("NFKC").toLocaleLowerCase().replace(/[^\\p{L}\\p{N}]+/gu, " ").trim();
+
+function belongsToArtist(track: any, artistBrowseId: string, artistName: string, albumArtist: string) {
+  const trackArtists = Array.isArray(track?.artists) ? track.artists : [];
+
+  if (trackArtists.length) {
+    return trackArtists.some((item: any) =>
+      item?.id === artistBrowseId ||
+      normalizeArtistName(item?.name) === normalizeArtistName(artistName)
+    );
+  }
+
+  // Album track metadata sometimes omits artist links. Only use the release
+  // artist as a fallback when its name is an exact match.
+  return normalizeArtistName(albumArtist) === normalizeArtistName(artistName);
+}
+
+async function getDiscographyTracks(collections: any[], artistBrowseId: string, artistName: string, ytmusic: YTMusic) {
+  const uniqueCollections = Array.from(
+    new Map(
+      collections
+        .filter((item) => item?.browseId)
+        .map((item) => [item.browseId, item]),
+    ).values(),
+  );
+
+  const tracks: any[] = [];
+  const failedReleases: string[] = [];
+  const batchSize = 4;
+
+  for (let index = 0; index < uniqueCollections.length; index += batchSize) {
+    const batch = uniqueCollections.slice(index, index + batchSize);
+    const albums = await Promise.all(batch.map(async (collection) => {
+      try {
+        return await ytmusic.getAlbum(collection.browseId);
+      } catch (error) {
+        console.warn("Unable to fetch artist release:", collection.browseId, error);
+        failedReleases.push(collection.browseId);
+        return null;
+      }
+    }));
+
+    for (const album of albums) {
+      if (!album?.tracks?.length) continue;
+
+      for (const track of album.tracks) {
+        if (!track?.videoId || !belongsToArtist(track, artistBrowseId, artistName, album.artist)) continue;
+        tracks.push({
+          videoId: track.videoId,
+          title: track.title,
+          duration: track.duration || null,
+          thumbnail: track.thumbnails?.[0]?.url || album.thumbnail || null,
+          album: album.title || null,
+        });
+      }
+    }
+  }
+
+  return { tracks, failedReleases, releaseCount: uniqueCollections.length };
+}
+
 export async function getArtistComplete(browseId: string, ytmusic: YTMusic) {
   const artist = await ytmusic.getArtist(browseId);
   if (!artist?.name) return { success: false, error: "Artist not found" };
 
+  const albums = Array.isArray(artist.albums) ? artist.albums : [];
+  const singles = Array.isArray(artist.singles) ? artist.singles : [];
+  const topSongs = (Array.isArray(artist.topSongs) ? artist.topSongs : [])
+    .filter((song: any) => song?.videoId)
+    .map((song: any) => ({
+      videoId: song.videoId,
+      title: song.title,
+      thumbnail: song.thumbnails?.[0]?.url || null,
+      duration: song.duration || null,
+    }));
+
+  const discography = await getDiscographyTracks(
+    [...albums, ...singles],
+    browseId,
+    artist.name,
+    ytmusic,
+  );
+
+  // Top Songs are first; album and single tracks are appended in release order.
+  const seen = new Set<string>();
+  const allSongs = [...topSongs, ...discography.tracks].filter((song: any) => {
+    if (!song?.videoId || seen.has(song.videoId)) return false;
+    seen.add(song.videoId);
+    return true;
+  });
+
   return {
     success: true,
     artist: { browseId: artist.browseId, name: artist.name, description: artist.description, thumbnail: artist.thumbnail, subscribers: artist.subscribers },
-    topSongs: artist.topSongs.map((s: any) => ({ videoId: s.videoId, title: s.title, thumbnail: s.thumbnails?.[0]?.url })),
-    albums: artist.albums.map((a: any) => ({ browseId: a.browseId, title: a.title, year: a.subtitle?.match(/\d{4}/)?.[0] || null, thumbnail: a.thumbnails?.[0]?.url })),
-    singles: artist.singles.map((s: any) => ({ browseId: s.browseId, title: s.title, year: s.subtitle?.match(/\d{4}/)?.[0] || null, thumbnail: s.thumbnails?.[0]?.url })),
+    topSongs,
+    allSongs,
+    discographyStatus: {
+      releaseCount: discography.releaseCount,
+      failedReleaseCount: discography.failedReleases.length,
+    },
+    albums: albums.map((album: any) => ({ browseId: album.browseId, title: album.title, year: album.subtitle?.match(/\\d{4}/)?.[0] || null, thumbnail: album.thumbnails?.[0]?.url })),
+    singles: singles.map((single: any) => ({ browseId: single.browseId, title: single.title, year: single.subtitle?.match(/\\d{4}/)?.[0] || null, thumbnail: single.thumbnails?.[0]?.url })),
   };
 }
 
@@ -65,7 +158,7 @@ export async function getFullChain(videoId: string, ytmusic: YTMusic) {
     if (artistData.success) {
       result.artistDetails = { description: (artistData as any).artist.description, subscribers: (artistData as any).artist.subscribers, thumbnail: (artistData as any).artist.thumbnail };
       result.discography = { albums: (artistData as any).albums, singles: (artistData as any).singles };
-      result.otherSongs = (artistData as any).topSongs.filter((s: any) => s.videoId !== videoId).slice(0, 5);
+      result.otherSongs = (artistData as any).topSongs.filter((song: any) => song.videoId !== videoId).slice(0, 5);
     }
   }
 

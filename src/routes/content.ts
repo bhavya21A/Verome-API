@@ -21,7 +21,23 @@ export async function handleContentRoutes(pathname: string, searchParams: URLSea
   if (params) return json(await getAlbumComplete(params.id, ytmusic));
 
   params = matchRoute(pathname, "/api/artists/:browseId");
-  if (params) return json(await getArtistComplete(params.browseId, ytmusic));
+  if (params) {
+    const requestedOffset = Number(searchParams.get("releaseOffset") || 0);
+    const requestedLimit = Number(searchParams.get("releaseLimit") || 8);
+    const releaseOffset = Number.isFinite(requestedOffset) && requestedOffset > 0
+      ? Math.floor(requestedOffset)
+      : 0;
+    const releaseLimit = Number.isFinite(requestedLimit)
+      ? Math.min(8, Math.max(1, Math.floor(requestedLimit)))
+      : 8;
+
+    return json(await getArtistComplete(
+      params.browseId,
+      ytmusic,
+      releaseOffset,
+      releaseLimit,
+    ));
+  }
 
   // /api/artist/:artistId (but NOT /api/artist/info)
   if (pathname !== "/api/artist/info") {

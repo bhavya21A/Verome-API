@@ -42,7 +42,7 @@ export async function getAlbumComplete(browseId: string, ytmusic: YTMusic) {
 }
 
 const normalizeArtistName = (value: unknown) =>
-  String(value || "").normalize("NFKC").toLocaleLowerCase().replace(/[^\\p{L}\\p{N}]+/gu, " ").trim();
+  String(value || "").normalize("NFKC").toLocaleLowerCase().replace(/[^\p{L}\p{N}]+/gu, " ").trim();
 
 function belongsToArtist(track: any, artistBrowseId: string, artistName: string, albumArtist: string) {
   const trackArtists = Array.isArray(track?.artists) ? track.artists : [];

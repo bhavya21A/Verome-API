@@ -1,0 +1,24 @@
+name: Cloudflare Worker validation
+
+on:
+  push:
+    branches:
+      - migration/cloudflare-workers
+  pull_request:
+    branches:
+      - migration/cloudflare-workers
+
+jobs:
+  dry-run:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@v4
+
+      - name: Set up Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: 22
+
+      - name: Validate Worker bundle
+        run: npx --yes wrangler@latest deploy --dry-run
